@@ -4853,6 +4853,118 @@ def test_create_inference_endpoint_container_command_and_args_payload(mocker):
     }
 
 
+def test_create_inference_endpoint_parallelism_payload(mocker):
+    """Parallelism sizes must land inside the engine image config, not at the top level."""
+    mock_session = mocker.patch("huggingface_hub.hf_api.get_session").return_value
+    mock_response = Mock()
+    mock_response.raise_for_status.return_value = None
+    mock_response.json.return_value = {
+        "name": "vllm-endpoint",
+        "model": {"repository": "openai/gpt-oss-120b", "framework": "custom", "revision": None, "task": None},
+        "status": {
+            "state": "pending",
+            "createdAt": "2025-03-07T15:30:13.949Z",
+            "updatedAt": "2025-03-07T15:30:13.949Z",
+        },
+        "healthRoute": "/health",
+        "type": "authenticated",
+    }
+    mock_session.post.return_value = mock_response
+
+    api = HfApi(endpoint=ENDPOINT_STAGING, token=TOKEN)
+    api.create_inference_endpoint(
+        name="vllm-endpoint",
+        repository="openai/gpt-oss-120b",
+        framework="custom",
+        accelerator="gpu",
+        instance_size="x8",
+        instance_type="nvidia-h200",
+        region="us-east-1",
+        vendor="aws",
+        namespace="Wauplin",
+        custom_image={"vLLM": {"url": "vllm/vllm-openai:latest"}},
+        tensor_parallel_size=4,
+        data_parallel_size=2,
+    )
+
+    _, call_kwargs = mock_session.post.call_args
+    payload = call_kwargs.get("json", {})
+    assert payload["model"]["image"] == {
+        "vLLM": {"url": "vllm/vllm-openai:latest", "tensorParallelSize": 4, "dataParallelSize": 2}
+    }
+
+
+def test_create_inference_endpoint_parallelism_rejected_for_non_engine_image():
+    api = HfApi(endpoint=ENDPOINT_STAGING, token=TOKEN)
+    with pytest.raises(ValueError, match="tensor_parallel_size"):
+        api.create_inference_endpoint(
+            name="custom-endpoint",
+            repository="openai/gpt-oss-120b",
+            framework="custom",
+            accelerator="gpu",
+            instance_size="x8",
+            instance_type="nvidia-h200",
+            region="us-east-1",
+            vendor="aws",
+            namespace="Wauplin",
+            custom_image={"url": "my-registry/my-image:latest"},
+            tensor_parallel_size=8,
+        )
+
+
+def test_create_inference_endpoint_data_parallel_rejected_for_sglang():
+    api = HfApi(endpoint=ENDPOINT_STAGING, token=TOKEN)
+    with pytest.raises(ValueError, match="data_parallel_size"):
+        api.create_inference_endpoint(
+            name="sglang-endpoint",
+            repository="openai/gpt-oss-120b",
+            framework="custom",
+            accelerator="gpu",
+            instance_size="x8",
+            instance_type="nvidia-h200",
+            region="us-east-1",
+            vendor="aws",
+            namespace="Wauplin",
+            custom_image={"sGLang": {"url": "nexagi/sglang:v0.5.12"}},
+            data_parallel_size=2,
+        )
+
+
+def test_update_inference_endpoint_parallelism_payload(mocker):
+    """Without an explicit image, the current one is fetched and updated in place."""
+    mock_session = mocker.patch("huggingface_hub.hf_api.get_session").return_value
+    mock_response = Mock()
+    mock_response.raise_for_status.return_value = None
+    mock_response.json.return_value = {
+        "name": "vllm-endpoint",
+        "model": {"repository": "openai/gpt-oss-120b", "framework": "custom", "revision": None, "task": None},
+        "status": {
+            "state": "pending",
+            "createdAt": "2025-03-07T15:30:13.949Z",
+            "updatedAt": "2025-03-07T15:30:13.949Z",
+        },
+        "healthRoute": "/health",
+        "type": "authenticated",
+    }
+    mock_session.put.return_value = mock_response
+
+    api = HfApi(endpoint=ENDPOINT_STAGING, token=TOKEN)
+    mocker.patch.object(
+        api,
+        "get_inference_endpoint",
+        return_value=Mock(
+            raw={"model": {"image": {"vLLM": {"url": "vllm/vllm-openai:latest", "port": 8000}}}},
+        ),
+    )
+    api.update_inference_endpoint(name="vllm-endpoint", namespace="Wauplin", tensor_parallel_size=8)
+
+    _, call_kwargs = mock_session.put.call_args
+    payload = call_kwargs.get("json", {})
+    assert payload["model"]["image"] == {
+        "vLLM": {"url": "vllm/vllm-openai:latest", "port": 8000, "tensorParallelSize": 8}
+    }
+
+
 def test_update_inference_endpoint_container_command_and_args_payload(mocker):
     mock_get_session = mocker.patch("huggingface_hub.hf_api.get_session")
     mock_session = mock_get_session.return_value

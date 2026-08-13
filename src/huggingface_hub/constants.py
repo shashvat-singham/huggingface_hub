@@ -107,11 +107,21 @@ INFERENCE_ENDPOINT_IMAGE_KEYS = [
     "custom",
     "huggingface",
     "huggingfaceNeuron",
+    "hfServe",
     "llamacpp",
+    "sGLang",
     "tei",
     "tgi",
     "tgiNeuron",
+    "vLLM",
+    "vLLMNeuron",
 ]
+
+# Engine images accepting a `tensorParallelSize` / `dataParallelSize` in their image config.
+# vLLM and SGLang default to a single accelerator, so on a multi-accelerator flavor the parallelism
+# must be set explicitly or the extra accelerators stay idle (the API rejects such deployments).
+INFERENCE_ENDPOINT_TENSOR_PARALLEL_IMAGE_KEYS = ["sGLang", "vLLM"]
+INFERENCE_ENDPOINT_DATA_PARALLEL_IMAGE_KEYS = ["vLLM"]
 
 # Proxy for third-party providers
 INFERENCE_PROXY_TEMPLATE = "https://router.huggingface.co/{provider}"

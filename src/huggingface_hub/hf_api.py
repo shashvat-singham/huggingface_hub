@@ -9362,6 +9362,8 @@ class HfApi:
         custom_image: dict | None = None,
         container_command: list[str] | None = None,
         container_args: list[str] | None = None,
+        tensor_parallel_size: int | None = None,
+        data_parallel_size: int | None = None,
         env: dict[str, str] | None = None,
         secrets: dict[str, str] | None = None,
         type: InferenceEndpointType | str = InferenceEndpointType.AUTHENTICATED,
@@ -9421,6 +9423,13 @@ class HfApi:
             container_args (`list[str]`, *optional*):
                 Arguments appended to the container entrypoint (maps to `model.args` in the API payload). Works with
                 both managed engine images (e.g. vLLM, SGLang) and custom images.
+            tensor_parallel_size (`int`, *optional*):
+                Number of accelerators to shard a single model copy across (vLLM and SGLang images only). vLLM and
+                SGLang default to a single accelerator, so this (or `data_parallel_size`) must be set when deploying
+                on a multi-accelerator instance, otherwise the extra accelerators stay idle and the API rejects the
+                deployment.
+            data_parallel_size (`int`, *optional*):
+                Number of model copies to run, one per accelerator (vLLM images only).
             env (`dict[str, str]`, *optional*):
                 Non-secret environment variables to inject in the container environment.
             secrets (`dict[str, str]`, *optional*):
@@ -9544,6 +9553,10 @@ class HfApi:
             )
         else:
             image = {"huggingface": {}}
+
+        image = _set_parallelism_in_image(
+            image, tensor_parallel_size=tensor_parallel_size, data_parallel_size=data_parallel_size
+        )
 
         payload: dict = {
             "accountId": account_id,
@@ -9762,6 +9775,8 @@ class HfApi:
         custom_image: dict | None = None,
         container_command: list[str] | None = None,
         container_args: list[str] | None = None,
+        tensor_parallel_size: int | None = None,
+        data_parallel_size: int | None = None,
         env: dict[str, str] | None = None,
         secrets: dict[str, str] | None = None,
         # Route update
@@ -9819,6 +9834,12 @@ class HfApi:
             container_args (`list[str]`, *optional*):
                 Arguments appended to the container entrypoint (maps to `model.args` in the API payload). Works with
                 both managed engine images (e.g. vLLM, SGLang) and custom images.
+            tensor_parallel_size (`int`, *optional*):
+                Number of accelerators to shard a single model copy across (vLLM and SGLang images only). When
+                `custom_image` is not provided, the image currently configured on the endpoint is fetched and updated
+                in place.
+            data_parallel_size (`int`, *optional*):
+                Number of model copies to run, one per accelerator (vLLM images only).
             env (`dict[str, str]`, *optional*):
                 Non-secret environment variables to inject in the container environment
             secrets (`dict[str, str]`, *optional*):
@@ -9872,7 +9893,27 @@ class HfApi:
         if task is not None:
             payload["model"]["task"] = task
         if custom_image is not None:
-            payload["model"]["image"] = {"custom": custom_image}
+            image = (
+                custom_image
+                if next(iter(custom_image)) in constants.INFERENCE_ENDPOINT_IMAGE_KEYS
+                else {"custom": custom_image}
+            )
+            payload["model"]["image"] = image
+        if tensor_parallel_size is not None or data_parallel_size is not None:
+            # Parallelism sizes live inside the engine image config, so the image must be sent as a whole. When the
+            # caller doesn't provide one, start from the image currently configured on the endpoint.
+            image = payload["model"].get("image")
+            if not image:
+                current_endpoint = self.get_inference_endpoint(name, namespace=namespace, token=token)
+                image = current_endpoint.raw.get("model", {}).get("image")
+                if not image:
+                    raise ValueError(
+                        f"Could not retrieve the image currently configured on endpoint '{name}'. Pass `custom_image`"
+                        " explicitly to set the parallelism sizes."
+                    )
+            payload["model"]["image"] = _set_parallelism_in_image(
+                image, tensor_parallel_size=tensor_parallel_size, data_parallel_size=data_parallel_size
+            )
         if container_command is not None:
             payload["model"]["command"] = container_command
         if container_args is not None:
@@ -14876,6 +14917,41 @@ class HfApi:
             quiet=quiet,
             token=token,
         )
+
+
+def _set_parallelism_in_image(
+    image: dict,
+    tensor_parallel_size: int | None = None,
+    data_parallel_size: int | None = None,
+) -> dict:
+    """Set the parallelism sizes in an Inference Endpoint image payload.
+
+    `tensorParallelSize` / `dataParallelSize` are engine-level settings, so they live inside the engine image
+    config (e.g. `{"vLLM": {"url": ..., "tensorParallelSize": 8}}`) rather than at the top level of the payload.
+
+    Returns a new image dict, the input is left untouched.
+    """
+    if tensor_parallel_size is None and data_parallel_size is None:
+        return image
+
+    image_key = next(iter(image))
+    if tensor_parallel_size is not None and image_key not in constants.INFERENCE_ENDPOINT_TENSOR_PARALLEL_IMAGE_KEYS:
+        raise ValueError(
+            f"`tensor_parallel_size` is not supported by the '{image_key}' image. It is only available for the"
+            f" following engine images: {', '.join(constants.INFERENCE_ENDPOINT_TENSOR_PARALLEL_IMAGE_KEYS)}."
+        )
+    if data_parallel_size is not None and image_key not in constants.INFERENCE_ENDPOINT_DATA_PARALLEL_IMAGE_KEYS:
+        raise ValueError(
+            f"`data_parallel_size` is not supported by the '{image_key}' image. It is only available for the"
+            f" following engine images: {', '.join(constants.INFERENCE_ENDPOINT_DATA_PARALLEL_IMAGE_KEYS)}."
+        )
+
+    image = {image_key: {**image[image_key]}}
+    if tensor_parallel_size is not None:
+        image[image_key]["tensorParallelSize"] = tensor_parallel_size
+    if data_parallel_size is not None:
+        image[image_key]["dataParallelSize"] = data_parallel_size
+    return image
 
 
 def _parse_revision_from_pr_url(pr_url: str) -> str:
